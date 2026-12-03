@@ -25,6 +25,7 @@ It is a Charm Bubble Tea TUI with six animated spectrum visualizers.
 - Stops the stream while holding and resolves it again on return (default).
   Mute mode is opt-in for a seamless silent hold.
 - Comes back after the call or other audio ends.
+- Retries streams that fail to connect or stall automatically with backoff.
 - Checks GitHub releases on launch. When a newer release exists, `u` appears
   in the footer; `u` opens an update dialog and can install and restart.
 - Ignores its own player, so it never pauses itself.

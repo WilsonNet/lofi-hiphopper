@@ -377,7 +377,7 @@ func (m *Model) drawNowCard(canvas *Canvas, x, y, width, height int) {
 			hint = "spectrum offline · playback continues"
 			hintColor = Dim
 		case m.state == stateRetrying:
-			hint = "retrying in " + shortDuration(time.Until(m.retryAt)) + " · press r"
+			hint = "auto-retry in " + shortDuration(time.Until(m.retryAt)) + " · r now"
 			hintColor = Peach
 		case m.state == stateSuspended:
 			action := "paused"

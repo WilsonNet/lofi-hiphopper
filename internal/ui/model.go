@@ -91,9 +91,10 @@ const (
 )
 
 const (
-	animationInterval = 33 * time.Millisecond
-	minRetry          = 3 * time.Second
-	maxRetry          = 30 * time.Second
+	animationInterval  = 33 * time.Millisecond
+	minRetry           = 3 * time.Second
+	maxRetry           = 30 * time.Second
+	streamStallTimeout = 30 * time.Second
 )
 
 // Model is the Bubble Tea model.
@@ -143,9 +144,11 @@ type Model struct {
 	playerErr  error
 	audioErr   error
 
-	snap        player.Snapshot
-	lastFrameAt time.Time
-	lastPlayAt  time.Time
+	snap         player.Snapshot
+	lastFrameAt  time.Time
+	lastPlayAt   time.Time
+	progressAt   time.Time
+	lastPosition time.Duration
 
 	tuneGen    int
 	tuneEpoch  atomic.Int64
@@ -712,8 +715,11 @@ func (m *Model) sync() tea.Cmd {
 			}
 			return nil
 		}
-		if (m.state == stateIdle || m.state == stateRetrying) && (m.autofill || m.resumeOnSilence) && m.current >= 0 {
-			if !m.now.Before(m.retryAt) {
+		if !m.now.Before(m.retryAt) && m.current >= 0 {
+			if m.state == stateRetrying {
+				return m.startTune(m.current, "retry")
+			}
+			if m.state == stateIdle && (m.autofill || m.resumeOnSilence) {
 				return m.startTune(m.current, "silence")
 			}
 		}
@@ -966,6 +972,8 @@ func (m *Model) handleTune(message tuneMsg) tea.Cmd {
 	m.loaded = message.index
 	m.state = statePlaying
 	m.lastPlayAt = m.now
+	m.progressAt = m.now
+	m.lastPosition = 0
 	m.playerErr = nil
 	m.audioErr = nil
 	m.suspendedStop = false
@@ -1071,7 +1079,7 @@ func (m *Model) pumpPlayer() tea.Cmd {
 		m.playerErr = errors.New(snapshot.Error)
 	}
 
-	var cmd tea.Cmd
+	cmd := m.streamWatchdog(snapshot)
 	events := m.deps.Player.Events()
 	for {
 		select {
@@ -1101,13 +1109,43 @@ drained:
 	if m.state == statePlaying && snapshot.Running && snapshot.Idle && m.now.Sub(m.lastPlayAt) > 4*time.Second {
 		cmd = m.streamLost("stream ended")
 	}
-	if m.state == stateRetrying && m.ready && m.silentNow() && (m.autofill || m.resumeOnSilence) && !m.now.Before(m.retryAt) {
+	if m.state == stateRetrying && m.current >= 0 && (!m.ready || m.silentNow()) && !m.now.Before(m.retryAt) {
 		cmd = m.startTune(m.current, "retry")
 	}
 	if m.state == stateIdle && m.ready && m.silentNow() && (m.autofill || m.resumeOnSilence) && m.current >= 0 && !m.now.Before(m.retryAt) {
 		cmd = m.startTune(m.current, "silence")
 	}
 	return cmd
+}
+
+// streamWatchdog catches streams that connect but never make progress. mpv
+// keeps such a stream loaded without reporting an end-file error, so position
+// is the only reliable liveness signal.
+func (m *Model) streamWatchdog(snapshot player.Snapshot) tea.Cmd {
+	if m.state != statePlaying {
+		return nil
+	}
+	if !snapshot.Running {
+		return m.streamLost("mpv stopped")
+	}
+	if snapshot.Paused || snapshot.Idle {
+		m.progressAt = m.now
+		m.lastPosition = snapshot.Position
+		return nil
+	}
+	if snapshot.Position != m.lastPosition {
+		m.progressAt = m.now
+		m.lastPosition = snapshot.Position
+		return nil
+	}
+	if m.progressAt.IsZero() {
+		m.progressAt = m.now
+		return nil
+	}
+	if m.now.Sub(m.progressAt) >= streamStallTimeout {
+		return m.streamLost("stream stalled")
+	}
+	return nil
 }
 
 func (m *Model) playerAction(action string, actionFn func(context.Context) error) tea.Cmd {

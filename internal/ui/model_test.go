@@ -645,6 +645,112 @@ func TestTuneFailureRetriesLater(t *testing.T) {
 	}
 }
 
+func TestStalledStreamSchedulesRetry(t *testing.T) {
+	rig := newRig(t)
+	rig.startPlayback(t)
+
+	rig.player.mu.Lock()
+	rig.player.snapshot.Position = 0
+	rig.player.snapshot.Idle = false
+	rig.player.mu.Unlock()
+	rig.model.now = rig.model.now.Add(streamStallTimeout + time.Second)
+
+	_ = rig.model.pumpPlayer()
+	if rig.model.state != stateRetrying {
+		t.Fatalf("state = %v, want retrying (playerErr=%v)", rig.model.state, rig.model.playerErr)
+	}
+	if rig.model.playerErr == nil || !strings.Contains(rig.model.playerErr.Error(), "stalled") {
+		t.Fatalf("playerErr = %v", rig.model.playerErr)
+	}
+
+	rig.model.retryAt = rig.model.now.Add(-time.Second)
+	cmd := rig.model.pumpPlayer()
+	if cmd == nil {
+		t.Fatal("stalled stream did not auto-retry")
+	}
+}
+
+func TestWatchdogResetsOnPositionProgress(t *testing.T) {
+	rig := newRig(t)
+	rig.startPlayback(t)
+
+	rig.player.mu.Lock()
+	rig.player.snapshot.Position = 5 * time.Second
+	rig.player.mu.Unlock()
+	rig.model.now = rig.model.now.Add(20 * time.Second)
+	_ = rig.model.pumpPlayer()
+	if rig.model.state != statePlaying {
+		t.Fatalf("state after progress = %v", rig.model.state)
+	}
+
+	rig.model.now = rig.model.now.Add(20 * time.Second)
+	_ = rig.model.pumpPlayer()
+	if rig.model.state != statePlaying {
+		t.Fatalf("state before timeout = %v", rig.model.state)
+	}
+
+	rig.model.now = rig.model.now.Add(streamStallTimeout)
+	_ = rig.model.pumpPlayer()
+	if rig.model.state != stateRetrying {
+		t.Fatalf("state after timeout = %v", rig.model.state)
+	}
+}
+
+func TestRetryDoesNotNeedAutofill(t *testing.T) {
+	rig := newRig(t)
+	rig.model.autofill = false
+	if cmd := rig.detect(); cmd != nil {
+		t.Fatalf("autofill off started playback: %T", cmd())
+	}
+	cmd := rig.model.requestPlay(0)
+	if cmd == nil {
+		t.Fatal("manual play did not start")
+	}
+	_, next := rig.model.Update(cmd())
+	if next != nil {
+		_ = runCommand(next)
+	}
+	if rig.model.state != statePlaying {
+		t.Fatalf("state = %v", rig.model.state)
+	}
+
+	rig.player.emit(player.Event{Kind: player.EventEnded, Reason: "eof"})
+	_ = rig.model.pumpPlayer()
+	if rig.model.state != stateRetrying {
+		t.Fatalf("state = %v, want retrying", rig.model.state)
+	}
+	rig.model.retryAt = rig.model.now.Add(-time.Second)
+	if cmd := rig.model.pumpPlayer(); cmd == nil {
+		t.Fatal("retry stalled because autofill is off")
+	}
+}
+
+func TestRetryRunsWhenDetectionIsOffline(t *testing.T) {
+	rig := newRig(t)
+	rig.model.handleDetection(detectionMsg{err: errors.New("probe offline")})
+	cmd := rig.model.requestPlay(0)
+	if cmd == nil {
+		t.Fatal("manual play with offline detection did not start")
+	}
+	_, next := rig.model.Update(cmd())
+	if next != nil {
+		_ = runCommand(next)
+	}
+	if rig.model.state != statePlaying {
+		t.Fatalf("state = %v", rig.model.state)
+	}
+
+	rig.player.emit(player.Event{Kind: player.EventEnded, Reason: "error"})
+	_ = rig.model.pumpPlayer()
+	if rig.model.state != stateRetrying {
+		t.Fatalf("state = %v, want retrying", rig.model.state)
+	}
+	rig.model.retryAt = rig.model.now.Add(-time.Second)
+	if cmd := rig.model.pumpPlayer(); cmd == nil {
+		t.Fatal("retry stalled because detection is offline")
+	}
+}
+
 func TestDemoFramesAndView(t *testing.T) {
 	cfg := config.Default()
 	model := New(cfg, Deps{}, Options{Demo: true})

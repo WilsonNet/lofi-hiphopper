@@ -146,7 +146,12 @@ Player states are `idle`, `tuning`, `playing`, `suspended`, and `retrying`.
 - `hold_mode: mute` keeps mpv and the analyser running, mutes the output, and
   unmutes on resume. The user's manual mute intent is preserved.
 - Stream loss schedules exponential retries (3s → 30s). A successful resolve
-  resets the backoff.
+  resets the backoff. Retries do not require auto-fill: an active manual
+  session is resumed too. When the detector is available, retries wait for
+  silence; when detection is offline, they run immediately.
+- A watchdog treats a stream as lost when mpv connects but makes no playback
+  progress for 30 seconds, so a hung connection retries automatically instead
+  of waiting for a manual `r`.
 - Tuning is cancellable. An epoch and mutex prevent a slow resolve from
   overwriting a newer selection.
 
@@ -247,8 +252,9 @@ so they do not self-update.
 
 | Failure | Behavior |
 | --- | --- |
-| yt-dlp fails | Error notice; retry with backoff if auto-fill and silence |
+| yt-dlp fails | Error notice; retry with backoff while no call is active and only in silence; retries continue without auto-fill |
 | mpv exits | UI reports it; next tune restarts mpv |
+| Stream connects but stalls | Watchdog retries after 30s with no position progress |
 | ffmpeg fails | Playback continues; visualizer shows offline |
 | Audio probe fails (CoreAudio, or no `pw-dump`/`pactl`) | Detection notice; manual play still works |
 | Update check fails | Silent; the TUI works normally |
