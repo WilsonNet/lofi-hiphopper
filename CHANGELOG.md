@@ -7,6 +7,15 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-03
+
+### Fixed
+
+- Streams that fail to connect or stall now retry automatically. Retries no
+  longer require auto-fill, so an active manual session recovers without
+  pressing `r`. A watchdog treats a stream with no position progress for 30
+  seconds as lost.
+
 ## [0.5.1] - 2026-11-15
 
 ### Added
